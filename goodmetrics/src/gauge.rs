@@ -83,7 +83,7 @@ impl From<HistogramGauge> for Gauge {
     }
 }
 
-/// Handle to a statistic set gauge. If all of these are dropped, the gauge will be dropped.
+/// Handle to a statistic set gauge. If all of these are dropped, the gauge will be dropped after its next report.
 #[derive(Clone, Debug)]
 pub struct StatisticSetHandle {
     pub(crate) gauge: Arc<Gauge>,
@@ -100,7 +100,7 @@ impl StatisticSetHandle {
     }
 }
 
-/// Handle to a sum gauge. If all of these are dropped, the gauge will be dropped.
+/// Handle to a sum gauge. If all of these are dropped, the gauge will be dropped after its next report.
 #[derive(Clone, Debug)]
 pub struct SumHandle {
     pub(crate) gauge: Arc<Gauge>,
@@ -117,7 +117,7 @@ impl SumHandle {
     }
 }
 
-/// Handle to a histogram gauge. If all of these are dropped, the gauge will be dropped.
+/// Handle to a histogram gauge. If all of these are dropped, the gauge will be dropped after its next report.
 #[derive(Clone, Debug)]
 pub struct HistogramHandle {
     pub(crate) gauge: Arc<Gauge>,

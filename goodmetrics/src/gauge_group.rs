@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Weak},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use crate::aggregation::Aggregation;
 use crate::{
@@ -13,7 +10,8 @@ use crate::{pipeline::DimensionPosition, types::Name};
 /// Gauges grouped by a shared dimension position
 #[derive(Debug, Default)]
 pub struct GaugeGroup {
-    dimensioned_gauges: HashMap<DimensionPosition, HashMap<Name, Weak<Gauge>>>,
+    // Owned here so a gauge whose handles are all dropped still has its last observations reported.
+    dimensioned_gauges: HashMap<DimensionPosition, HashMap<Name, Arc<Gauge>>>,
 }
 
 impl GaugeGroup {
@@ -27,65 +25,101 @@ impl GaugeGroup {
     where
         T: Into<Gauge>,
     {
-        let name = name.into();
-        let gauge_position = self.dimensioned_gauges.entry(dimensions).or_default();
-        match gauge_position.get(&name) {
-            Some(existing) => match existing.upgrade() {
-                Some(existing) => existing,
-                None => {
-                    let gauge: Arc<Gauge> = Arc::new(default().into());
-                    gauge_position.insert(name, Arc::downgrade(&gauge));
-                    gauge
-                }
-            },
-            None => {
-                let gauge: Arc<Gauge> = Arc::new(default().into());
-                gauge_position.insert(name, Arc::downgrade(&gauge));
-                gauge
-            }
-        }
+        self.dimensioned_gauges
+            .entry(dimensions)
+            .or_default()
+            .entry(name.into())
+            .or_insert_with(|| Arc::new(default().into()))
+            .clone()
     }
 
     /// reset gauge group to 0's, returning the current aggregations
+    ///
+    /// Gauges with no handles left are dropped once their current aggregation is taken.
     pub fn reset(&mut self) -> DimensionedMeasurementsMap {
+        let mut measurements = DimensionedMeasurementsMap::new();
         self.dimensioned_gauges
-            .retain(|_dimension_position, gauges| {
-                gauges.retain(|_name, gauge| gauge.upgrade().is_some());
+            .retain(|dimension_position, gauges| {
+                let mut aggregations = MeasurementAggregationMap::new();
+                gauges.retain(|name, gauge| {
+                    // Checked before reading: a handle dropped after the read may have observed
+                    // something the read missed, so that gauge waits for the next reset.
+                    let has_handles = Arc::get_mut(gauge).is_none();
+                    let aggregation = match gauge.as_ref() {
+                        Gauge::StatisticSet(gauge) => gauge.reset().map(Aggregation::StatisticSet),
+                        Gauge::Sum(gauge) => gauge.reset().map(Aggregation::Sum),
+                        Gauge::Histogram(histogram_gauge) => histogram_gauge
+                            .reset()
+                            .map(Aggregation::ExponentialHistogram),
+                    };
+                    if let Some(aggregation) = aggregation {
+                        aggregations.insert(name.to_owned(), aggregation);
+                    }
+                    has_handles
+                });
+                if !aggregations.is_empty() {
+                    measurements.insert(dimension_position.to_owned(), aggregations);
+                }
                 !gauges.is_empty()
             });
+        measurements
+    }
+}
 
-        self.dimensioned_gauges
-            .iter()
-            .filter_map(|(dimension_position, possible_gauges)| {
-                let gauges: MeasurementAggregationMap = possible_gauges
-                    .iter()
-                    .filter_map(|(name, possible_gauge)| {
-                        possible_gauge
-                            .upgrade()
-                            .and_then(|gauge| match gauge.as_ref() {
-                                Gauge::StatisticSet(gauge) => gauge.reset().map(|statistic_set| {
-                                    (name.to_owned(), Aggregation::StatisticSet(statistic_set))
-                                }),
-                                Gauge::Sum(gauge) => gauge
-                                    .reset()
-                                    .map(|sum| (name.to_owned(), Aggregation::Sum(sum))),
-                                Gauge::Histogram(histogram_gauge) => {
-                                    histogram_gauge.reset().map(|histogram| {
-                                        (
-                                            name.to_owned(),
-                                            Aggregation::ExponentialHistogram(histogram),
-                                        )
-                                    })
-                                }
-                            })
-                    })
-                    .collect();
-                if gauges.is_empty() {
-                    None
-                } else {
-                    Some((dimension_position.to_owned(), gauges))
-                }
-            })
-            .collect()
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::gauge::{sum_gauge, SumHandle};
+
+    fn sum_handle(group: &mut GaugeGroup) -> SumHandle {
+        SumHandle {
+            gauge: group.dimensioned_gauge("calls", DimensionPosition::new(), sum_gauge),
+        }
+    }
+
+    fn report(group: &mut GaugeGroup) -> Option<i64> {
+        let measurements = group.reset();
+        match measurements
+            .get(&DimensionPosition::new())?
+            .get(&Name::from("calls"))?
+        {
+            Aggregation::Sum(sum) => Some(sum.sum),
+            other => panic!("expected a sum, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_dropped_gauge_reports_once_more_and_is_then_forgotten() {
+        let mut group = GaugeGroup::default();
+        let handle = sum_handle(&mut group);
+        handle.observe(1);
+        assert_eq!(Some(1), report(&mut group));
+
+        handle.observe(2);
+        drop(handle);
+        assert_eq!(Some(2), report(&mut group));
+        assert!(group.dimensioned_gauges.is_empty());
+        assert_eq!(None, report(&mut group));
+    }
+
+    #[test]
+    fn a_handle_made_again_before_the_report_continues_the_same_gauge() {
+        let mut group = GaugeGroup::default();
+        sum_handle(&mut group).observe(1);
+        let handle = sum_handle(&mut group);
+        handle.observe(2);
+        assert_eq!(Some(3), report(&mut group));
+
+        handle.observe(4);
+        assert_eq!(Some(4), report(&mut group));
+    }
+
+    #[test]
+    fn an_idle_gauge_is_kept_while_it_has_a_handle() {
+        let mut group = GaugeGroup::default();
+        let handle = sum_handle(&mut group);
+        assert_eq!(None, report(&mut group));
+        handle.observe(1);
+        assert_eq!(Some(1), report(&mut group));
     }
 }
