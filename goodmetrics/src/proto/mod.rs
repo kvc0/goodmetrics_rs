@@ -1,3 +1,5 @@
+// generated services return tonic::Status
+#[allow(clippy::result_large_err)]
 #[rustfmt::skip]
 pub mod goodmetrics;
 

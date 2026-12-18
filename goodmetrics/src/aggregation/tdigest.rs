@@ -85,19 +85,19 @@ impl std::fmt::Display for TDigest {
         )?;
 
         if 2 < count {
-            write!(f, ", p50: {:.1}", &self.estimate_quantile(0.5))?;
+            write!(f, ", p50: {:.1}", self.estimate_quantile(0.5))?;
         }
         if 100 < count {
-            write!(f, ", p90: {:.1}", &self.estimate_quantile(0.9))?;
+            write!(f, ", p90: {:.1}", self.estimate_quantile(0.9))?;
         }
         if 400 < count {
-            write!(f, ", p99: {:.1}", &self.estimate_quantile(0.99))?;
+            write!(f, ", p99: {:.1}", self.estimate_quantile(0.99))?;
         }
         if 4000 < count {
-            write!(f, ", p999: {:.1}", &self.estimate_quantile(0.999))?;
+            write!(f, ", p999: {:.1}", self.estimate_quantile(0.999))?;
         }
         if 400000 < count {
-            write!(f, ", p9999: {:.1}", &self.estimate_quantile(0.9999))?;
+            write!(f, ", p9999: {:.1}", self.estimate_quantile(0.9999))?;
         }
 
         write!(f, "}}")
